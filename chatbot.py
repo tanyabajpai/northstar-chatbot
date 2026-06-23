@@ -193,7 +193,7 @@ class NorthStarBot:
         if order_num is None:
             return (
                 "Hmm, I couldn't spot an order number in that. "
-                "Could you type just the **number** (e.g. `111`)? 🤔\n\n"
+                "I'd be happy to help track your order. Please provide your **order number** (e.g. `111`)? 🤔\n\n"
                 + self._main_menu()
             )
 
