@@ -1,4 +1,8 @@
 __pycache__/
 *.pyc
-.streamlit/secrets.toml
+
+.streamlit/
+!.streamlit/config.toml
+
 .env
+venv/
