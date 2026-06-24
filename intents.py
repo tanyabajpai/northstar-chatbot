@@ -25,7 +25,7 @@ INTENT_KEYWORDS: dict[Intent, list[str]] = {
         "order status", "check my order", "check order",
         "track my order", "track order", "find my order",
         "my package", "where's my", "parcel", "delivery status",
-        "order number", "wheres my",
+        "order number", "wheres my", "status"
     ],
     Intent.RETURNS: [
         "return", "refund", "exchange", "send back", "return policy",
