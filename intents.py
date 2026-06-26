@@ -1,6 +1,9 @@
 # intents.py
 # ─────────────────────────────────────────────────────────────
 # North Star Support Bot – Intent Recognition Engine
+#
+# Uses keyword-matching + text normalisation to detect user intent.
+# No ML or third-party NLP libraries required.
 # ─────────────────────────────────────────────────────────────
 
 import re
@@ -19,13 +22,16 @@ class Intent(Enum):
 
 
 # ── Keyword Maps ──────────────────────────────────────────────
+# Each intent maps to a list of trigger keyword/phrase patterns.
+# Patterns are matched against the normalised user input.
+
 INTENT_KEYWORDS: dict[Intent, list[str]] = {
     Intent.ORDER_TRACKING: [
         "order", "track", "package", "shipment", "where is my",
         "order status", "check my order", "check order",
         "track my order", "track order", "find my order",
         "my package", "where's my", "parcel", "delivery status",
-        "order number", "wheres my", "status"
+        "order number", "wheres my",
     ],
     Intent.RETURNS: [
         "return", "refund", "exchange", "send back", "return policy",
@@ -34,8 +40,7 @@ INTENT_KEYWORDS: dict[Intent, list[str]] = {
         "swap", "replace", "replacement",
     ],
     Intent.PRODUCT_RECOMMENDATION: [
-        "recommend", "recomm", "reco", "suggestion", "suggest",
-        "what should i buy", "looking for",
+        "recommend", "suggestion", "what should i buy", "looking for",
         "need gear", "need some gear", "product", "help me choose", "find gear",
         "best gear", "what gear", "which product", "shop for",
         "shopping for", "buy", "purchase", "find me", "help me find",
@@ -45,8 +50,7 @@ INTENT_KEYWORDS: dict[Intent, list[str]] = {
         "human", "live agent", "agent", "real person", "customer service",
         "talk to someone", "speak to someone", "representative",
         "support team", "person", "human support", "talk to a human",
-        "live support", "connect me", "transfer me", "live", "speak to agent",
-        "talk to agent", "need help from", "need a person",
+        "live support", "connect me", "transfer me",
     ],
     Intent.SHIPPING_INFO: [
         "shipping", "delivery", "how long", "shipping time",
@@ -62,13 +66,35 @@ INTENT_KEYWORDS: dict[Intent, list[str]] = {
 }
 
 # ── Activity Keywords for Product Recommendations ─────────────
+# Broad, natural-language keywords users might actually type —
+# including seasons, settings, and activities adjacent to our 3 categories.
 ACTIVITY_KEYWORDS: dict[str, list[str]] = {
-    "camping": ["camp", "camping", "campsite", "campfire", "backpack camping"],
-    "hiking": ["hike", "hiking", "trail", "trekking", "trek", "walk"],
+    "camping": [
+        "camp", "camping", "campsite", "campfire", "backpack camping",
+        "outdoors", "outdoor", "nature", "wilderness", "backcountry",
+        "summer", "summer camp", "weekend trip", "overnight", "backpacking",
+        "festival", "glamping", "rv", "family trip", "bonfire",
+    ],
+    "hiking": [
+        "hike", "hiking", "trail", "trekking", "trek", "walk",
+        "mountain", "mountains", "hill", "hills", "path",
+        "day trip", "day hike", "summit", "climb", "ascent",
+        "national park", "park", "woods", "forest",
+    ],
     "cold weather": [
         "cold", "winter", "snow", "freeze", "freezing",
-        "cold weather", "chilly", "icy", "warm", "insulated",
+        "cold weather", "chilly", "icy", "insulated",
+        "fall", "autumn", "rainy", "rain", "wet", "wind", "windy",
+        "arctic", "ski", "skiing", "snowboard", "snowboarding",
     ],
+}
+
+# ── Activity Display Labels ───────────────────────────────────
+# Maps internal key → friendly label shown to user in suggestions
+ACTIVITY_LABELS: dict[str, str] = {
+    "camping": "🏕️ Camping",
+    "hiking":  "🥾 Hiking",
+    "cold weather": "❄️ Cold Weather",
 }
 
 # ── Sub-option Keywords per Activity ─────────────────────────
@@ -92,6 +118,7 @@ SUBOPTION_KEYWORDS: dict[str, dict[str, list[str]]] = {
 
 
 # ── "Select All" Phrases ─────────────────────────────────────
+# When user says any of these during suboption step → return all categories
 ALL_PHRASES: list[str] = [
     "all", "all of them", "all 3", "all three", "everything",
     "each", "every", "both", "all options", "show all",
@@ -135,13 +162,17 @@ def detect_intent(text: str) -> Intent:
 
 # ── Activity Detection (returns ALL matched activities) ───────
 def detect_activities(text: str) -> list[str]:
+    """
+    Return ALL activities the user mentioned (e.g. 'camping and hiking'
+    returns ['camping', 'hiking']). Returns empty list if none found.
+    """
     norm = normalise(text)
     found: list[str] = []
     for activity, keywords in ACTIVITY_KEYWORDS.items():
         for kw in keywords:
             if kw in norm:
                 found.append(activity)
-                break
+                break  # don't double-count the same activity
     return found
 
 
@@ -153,6 +184,7 @@ def detect_activity(text: str) -> str | None:
 
 # ── "Select All" Check ────────────────────────────────────────
 def is_select_all(text: str) -> bool:
+    """Return True if the user wants all sub-options (e.g. 'all', 'all 3')."""
     norm = normalise(text)
     if norm in ALL_PHRASES:
         return True
@@ -161,6 +193,10 @@ def is_select_all(text: str) -> bool:
 
 # ── Sub-option Detection (returns ALL matched suboptions) ─────
 def detect_suboptions(text: str, activity: str) -> list[str]:
+    """
+    Return ALL suboption keys that match the user's text for a given activity.
+    E.g. 'shelter and cooking' -> ['shelter', 'cooking'].
+    """
     norm = normalise(text)
     if activity not in SUBOPTION_KEYWORDS:
         return []
@@ -169,7 +205,7 @@ def detect_suboptions(text: str, activity: str) -> list[str]:
         for kw in keywords:
             if kw in norm:
                 found.append(suboption)
-                break
+                break  # don't double-count the same suboption
     return found
 
 

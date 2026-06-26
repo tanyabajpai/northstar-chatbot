@@ -1,6 +1,10 @@
 # chatbot.py
 # ─────────────────────────────────────────────────────────────
 # North Star Support Bot – Conversation Engine
+#
+# Manages conversation state, generates responses, and
+# orchestrates multi-turn flows (order tracking, returns,
+# product recommendations, human handoff, shipping info).
 # ─────────────────────────────────────────────────────────────
 
 from dataclasses import dataclass, field
@@ -16,6 +20,7 @@ from data import (
 )
 from intents import (
     Intent,
+    ACTIVITY_LABELS,
     detect_intent,
     detect_activity,
     detect_activities,
@@ -28,46 +33,50 @@ from intents import (
 
 # ── Conversation States ───────────────────────────────────────
 class State(Enum):
-    IDLE = auto()
-    AWAITING_ORDER_NUMBER = auto()
-    AWAITING_ACTIVITY = auto()
-    AWAITING_SUBOPTION = auto()
-    LIVE_AGENT = auto()
+    IDLE = auto()                    # Waiting for initial user input
+    AWAITING_ORDER_NUMBER = auto()   # Asked for order number, waiting
+    AWAITING_ACTIVITY = auto()       # Asked what activity, waiting
+    AWAITING_SUBOPTION = auto()      # Asked follow-up category, waiting
+    LIVE_AGENT = auto()              # Handed off to live agent
 
 
 # ── Conversation Context ──────────────────────────────────────
 @dataclass
 class ConversationContext:
     state: State = State.IDLE
-    current_activity: Optional[str] = None
-    history: list[dict] = field(default_factory=list)
+    current_activity: Optional[str] = None   # e.g. "camping"
+    history: list[dict] = field(default_factory=list)  # [{role, content}]
 
 
 # ── Main Chatbot Class ────────────────────────────────────────
 class NorthStarBot:
+    """
+    Rule-based chatbot for North Star Outdoor Gear support.
+    Maintains state across turns via ConversationContext.
+    """
 
     def __init__(self) -> None:
         self.ctx = ConversationContext()
 
     # ── Public entry point ────────────────────────────────────
     def respond(self, user_input: str) -> str:
+        """
+        Accept raw user text, update state, return bot response string.
+        Markdown formatting is supported (rendered by Streamlit).
+        """
         user_input = user_input.strip()
         if not user_input:
             return "Please type a message so I can help you! 😊"
 
+        # ── Live Agent exit commands (always checked first) ─────────
+        # These phrases escape LIVE_AGENT state regardless of casing.
+        _EXIT = {"menu", "main menu", "back", "exit", "return"}
         if self.ctx.state == State.LIVE_AGENT:
+            if user_input.lower().strip() in _EXIT:
+                return self._exit_live_agent()
             return self._live_agent_message()
 
-        # ── Mid-flow escape: always check for handoff/shipping/returns first ──
-        if self.ctx.state in (
-            State.AWAITING_ORDER_NUMBER,
-            State.AWAITING_ACTIVITY,
-            State.AWAITING_SUBOPTION,
-        ):
-            escaped = self._try_escape(user_input)
-            if escaped:
-                return escaped
-
+        # Route based on current conversation state
         if self.ctx.state == State.AWAITING_ORDER_NUMBER:
             return self._handle_order_number(user_input)
 
@@ -77,42 +86,16 @@ class NorthStarBot:
         if self.ctx.state == State.AWAITING_SUBOPTION:
             return self._handle_suboption_selection(user_input)
 
+        # Default: detect intent from scratch
         return self._handle_idle(user_input)
-
-    def _try_escape(self, text: str) -> Optional[str]:
-        """
-        While the bot is mid-flow (awaiting order number, activity, or suboption),
-        check if the user actually wants to do something completely different.
-        Returns a response string if we should escape, or None to continue the flow.
-        """
-        intent = detect_intent(text)
-        if intent == Intent.HUMAN_HANDOFF:
-            self.ctx.state = State.IDLE
-            self.ctx.current_activity = None
-            return self._initiate_handoff()
-        if intent == Intent.SHIPPING_INFO:
-            self.ctx.state = State.IDLE
-            self.ctx.current_activity = None
-            return self._shipping_response()
-        if intent == Intent.RETURNS:
-            self.ctx.state = State.IDLE
-            self.ctx.current_activity = None
-            return self._returns_response()
-        if intent == Intent.ORDER_TRACKING and self.ctx.state != State.AWAITING_ORDER_NUMBER:
-            self.ctx.state = State.IDLE
-            self.ctx.current_activity = None
-            return self._start_order_tracking()
-        if intent == Intent.GREETING:
-            self.ctx.state = State.IDLE
-            self.ctx.current_activity = None
-            return self._greeting_response()
-        return None
 
     # ── Welcome / Reset ───────────────────────────────────────
     def welcome(self) -> str:
+        """Return the initial greeting message."""
         return WELCOME_MESSAGE
 
     def reset(self) -> None:
+        """Reset conversation state (used by UI 'New Chat' button)."""
         self.ctx = ConversationContext()
 
     # ── IDLE State Handler ────────────────────────────────────
@@ -129,6 +112,7 @@ class NorthStarBot:
             return self._returns_response()
 
         if intent == Intent.PRODUCT_RECOMMENDATION:
+            # Check if user already mentioned one or more activities
             activities = detect_activities(text)
             if len(activities) > 1:
                 parts = []
@@ -156,8 +140,7 @@ class NorthStarBot:
                 )
                 return (
                     f"Great, let's gear you up for **{activity.title()}**! 🌲\n\n"
-                    f"**{tree['question']}**\n\n{options}\n\n"
-                    + self._main_menu()
+                    f"**{tree['question']}**\n\n{options}"
                 )
             return self._start_product_recommendation()
 
@@ -167,6 +150,7 @@ class NorthStarBot:
         if intent == Intent.SHIPPING_INFO:
             return self._shipping_response()
 
+        # Fallback
         return self._fallback_response()
 
     # ── Greeting ──────────────────────────────────────────────
@@ -183,8 +167,7 @@ class NorthStarBot:
         self.ctx.state = State.AWAITING_ORDER_NUMBER
         return (
             "Sure thing! I'd love to help you track your order. 🔍\n\n"
-            "Please share your **order number** and I'll look it up right away.\n\n"
-            + self._main_menu()
+            "Please share your **order number** and I'll look it up right away."
         )
 
     def _handle_order_number(self, text: str) -> str:
@@ -193,8 +176,7 @@ class NorthStarBot:
         if order_num is None:
             return (
                 "Hmm, I couldn't spot an order number in that. "
-                "I'd be happy to help track your order. Please provide your **order number** (e.g. `111`)? 🤔\n\n"
-                + self._main_menu()
+                "Could you type just the **number** (e.g. `111`)? 🤔"
             )
 
         self.ctx.state = State.IDLE
@@ -238,8 +220,7 @@ class NorthStarBot:
             "**What activity are you shopping for?**\n\n"
             "- 🏕️ Camping\n"
             "- 🥾 Hiking\n"
-            "- ❄️ Cold Weather\n\n"
-            + self._main_menu()
+            "- ❄️ Cold Weather"
         )
 
     def _handle_activity_selection(self, text: str) -> str:
@@ -247,13 +228,17 @@ class NorthStarBot:
 
         if not activities:
             return (
-                "Sorry, I didn't catch that. Could you pick one of these?\n\n"
-                "- 🏕️ **Camping**\n"
-                "- 🥾 **Hiking**\n"
-                "- ❄️ **Cold Weather**\n\n"
-                + self._main_menu()
+                "Hmm, I don't carry gear for that specifically — "
+                "but I can help you find the right fit! 🏔️\n\n"
+                "Our store covers three main activity categories. "
+                "Which is closest to what you need?\n\n"
+                "- 🏕️ **Camping** — tents, sleeping bags, camp cooking\n"
+                "- 🥾 **Hiking** — boots, backpacks, trail clothing\n"
+                "- ❄️ **Cold Weather** — jackets, base layers, gloves\n\n"
+                "*Just type the one that fits best!*"
             )
 
+        # Multiple activities → show all sub-options across all of them
         if len(activities) > 1:
             self.ctx.state = State.IDLE
             self.ctx.current_activity = None
@@ -268,11 +253,12 @@ class NorthStarBot:
             combined = "\n\n".join(parts)
             return (
                 "Great choices! Here are recommended categories for all your activities:\n\n"
-                + combined
-                + "\n\nBrowse these in our store to find the perfect match! Happy trails! 🌟\n\n"
+                f"{combined}\n\n"
+                "Browse these in our store to find the perfect match! Happy trails! 🌟\n\n"
                 + self._main_menu()
             )
 
+        # Single activity → proceed to suboption step
         activity = activities[0]
         self.ctx.current_activity = activity
         self.ctx.state = State.AWAITING_SUBOPTION
@@ -280,15 +266,13 @@ class NorthStarBot:
         options = "\n".join(
             f"- {opt.title()}" for opt in tree["options"].keys()
         )
-        return (
-            f"Great choice! 🌲\n\n**{tree['question']}**\n\n{options}\n\n"
-            + self._main_menu()
-        )
+        return f"Great choice! 🌲\n\n**{tree['question']}**\n\n{options}"
 
     def _handle_suboption_selection(self, text: str) -> str:
         activity = self.ctx.current_activity
         tree = PRODUCT_TREE[activity]
 
+        # ── "All" shortcut: user said "all", "all 3", "everything", etc. ──
         if is_select_all(text):
             self.ctx.state = State.IDLE
             self.ctx.current_activity = None
@@ -305,20 +289,42 @@ class NorthStarBot:
                 + self._main_menu()
             )
 
+        # ── Detect every suboption mentioned ──────────────────────────────
         matched = detect_suboptions(text, activity)
 
         if not matched:
-            options = "\n".join(f"- {opt.title()}" for opt in tree["options"].keys())
+            SUBOPTION_DESCRIPTIONS = {
+                "camping": {
+                    "shelter": "tents, tarps, hammocks",
+                    "sleeping": "sleeping bags, pads, pillows",
+                    "cooking": "stoves, cookware, kitchen gear",
+                },
+                "hiking": {
+                    "footwear": "boots, shoes, sandals",
+                    "backpacks": "daypacks, multi-day packs, hydration packs",
+                    "clothing": "shirts, pants, rain jackets",
+                },
+                "cold weather": {
+                    "jackets": "down jackets, softshells, hardshells",
+                    "base layers": "thermals, merino wool sets",
+                    "gloves": "insulated gloves, mittens, liner gloves",
+                },
+            }
+            descs = SUBOPTION_DESCRIPTIONS.get(activity, {})
+            options = "\n".join(
+                f"- **{opt.title()}** — {descs.get(opt, '')}"
+                for opt in tree["options"].keys()
+            )
             return (
-                "Hmm, I'm not sure which one you mean. "
-                f"Could you choose from:\n\n{options}\n\n"
-                "*(Tip: you can also say **'all'** to see every category!)*\n\n"
-                + self._main_menu()
+                f"No worries! Here are the {activity.title()} sub-categories "
+                f"we carry. Which one interests you?\n\n{options}\n\n"
+                f"*(Tip: say **'all'** to see every {activity.title()} category at once!)*"
             )
 
         self.ctx.state = State.IDLE
         self.ctx.current_activity = None
 
+        # ── Single suboption ──────────────────────────────────────────────
         if len(matched) == 1:
             sub = matched[0]
             cats_str = "\n".join(f"- {c}" for c in tree["options"][sub])
@@ -330,6 +336,7 @@ class NorthStarBot:
                 + self._main_menu()
             )
 
+        # ── Multiple suboptions ───────────────────────────────────────────
         parts = []
         for sub in matched:
             cats_str = "\n".join(f"  - {c}" for c in tree["options"][sub])
@@ -350,14 +357,26 @@ class NorthStarBot:
             "No problem. I'm transferring you to a **Live Agent** now. 🙋\n\n"
             "Please hold on — a member of our support team will be "
             "with you shortly.\n\n"
-            "⏱️ *Typical wait time: under 2 minutes during business hours.*"
+            "⏱️ *Typical wait time: under 2 minutes during business hours.*\n\n"
+            "💬 Type **`menu`** anytime to return to the main menu."
         )
 
     def _live_agent_message(self) -> str:
         return (
             "⚡ You are currently connected to the **Live Agent** queue.\n\n"
-            "A support representative will join this chat shortly. "
-            "Please describe your issue and they will assist you."
+            "A support representative will join this chat shortly.\n"
+            "Please describe your issue for the support team.\n\n"
+            "💬 Type **`menu`** anytime to return to the main menu."
+        )
+
+    def _exit_live_agent(self) -> str:
+        """Exit LIVE_AGENT state and return user to the main menu."""
+        self.ctx.state = State.IDLE
+        self.ctx.current_activity = None
+        return (
+            "👋 Welcome back to **North Star Support Bot**!\n\n"
+            "You've exited the Live Agent queue and returned to the main menu.\n\n"
+            + self._main_menu()
         )
 
     # ── Shipping Information ──────────────────────────────────
